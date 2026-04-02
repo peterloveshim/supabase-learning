@@ -1,0 +1,319 @@
+# 모듈 1: PostgreSQL vs MySQL 핵심 차이 (4시간)
+
+> MySQL을 알면 PostgreSQL은 70% 아는 것. 나머지 30%가 핵심.
+
+---
+
+## 1-1. 데이터 타입 차이 (1h)
+
+### MySQL에는 없는 PostgreSQL 타입
+
+```sql
+-- UUID (MySQL은 VARCHAR로 흉내냄)
+CREATE TABLE users (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  -- MySQL: id VARCHAR(36) DEFAULT (UUID())
+);
+
+-- JSONB (이진 JSON, 인덱싱 가능 - MySQL의 JSON보다 강력)
+CREATE TABLE posts (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  metadata JSONB DEFAULT '{}',
+  tags TEXT[]  -- 배열 타입 (MySQL에 없음)
+);
+
+-- 배열 타입 활용
+INSERT INTO posts (tags) VALUES (ARRAY['typescript', 'nextjs', 'supabase']);
+SELECT * FROM posts WHERE 'typescript' = ANY(tags);
+SELECT * FROM posts WHERE tags @> ARRAY['typescript'];  -- 포함 연산자
+
+-- ENUM (MySQL과 문법 다름)
+-- MySQL: ENUM('draft', 'published', 'archived')
+-- PostgreSQL: 타입 먼저 생성
+CREATE TYPE post_status AS ENUM ('draft', 'published', 'archived');
+CREATE TABLE posts (
+  status post_status DEFAULT 'draft'
+);
+
+-- TIMESTAMPTZ (타임존 포함 - 강력 권장)
+CREATE TABLE events (
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  -- MySQL: DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- NUMERIC vs DECIMAL (PostgreSQL에서 동일, 금융 데이터 필수)
+amount NUMERIC(10, 2)
+
+-- SERIAL vs AUTO_INCREMENT
+-- MySQL: id INT AUTO_INCREMENT PRIMARY KEY
+-- PostgreSQL (구식): id SERIAL PRIMARY KEY
+-- PostgreSQL (권장): id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY
+-- Supabase 권장: id UUID DEFAULT gen_random_uuid() PRIMARY KEY
+```
+
+### JSONB 활용 (MySQL JSON과 차이점)
+
+```sql
+-- JSONB 쿼리 연산자
+SELECT metadata->>'name' FROM posts;           -- 텍스트로 추출 (->>)
+SELECT metadata->'config' FROM posts;           -- JSON으로 추출 (->)
+SELECT metadata#>>'{config,theme}' FROM posts; -- 중첩 경로
+
+-- JSONB 인덱스 (MySQL은 불가)
+CREATE INDEX idx_posts_metadata ON posts USING GIN(metadata);
+CREATE INDEX idx_posts_name ON posts ((metadata->>'name'));
+
+-- JSONB 업데이트
+UPDATE posts SET metadata = metadata || '{"featured": true}';    -- 병합
+UPDATE posts SET metadata = metadata - 'old_key';                -- 키 삭제
+UPDATE posts SET metadata = jsonb_set(metadata, '{theme}', '"dark"');
+
+-- JSONB 필터링
+SELECT * FROM posts WHERE metadata @> '{"status": "active"}';
+SELECT * FROM posts WHERE metadata ? 'optional_field';  -- 키 존재 여부
+```
+
+---
+
+## 1-2. SQL 문법 차이 (1h)
+
+### 문자열 처리
+
+```sql
+-- 문자열 연결
+-- MySQL: CONCAT(first_name, ' ', last_name) 또는 first_name || ' ' || last_name
+-- PostgreSQL: || 연산자 권장
+SELECT first_name || ' ' || last_name AS full_name FROM users;
+
+-- 문자열 함수 차이
+-- MySQL: IFNULL(col, 'default')
+-- PostgreSQL: COALESCE(col, 'default')  ← 표준 SQL
+SELECT COALESCE(nickname, username) AS display_name FROM users;
+-- nickname, username 둘 다 NULL 일 경우 NULL 반환, 방지하려면 아래와 같이
+SELECT COALESCE(nickname, username, '이름없음') AS display_name FROM users;
+
+-- MySQL: GROUP_CONCAT(name SEPARATOR ', ')
+-- PostgreSQL: STRING_AGG(name, ', ')
+SELECT STRING_AGG(tag, ', ' ORDER BY tag) FROM post_tags GROUP BY post_id;
+```
+
+### UPSERT (중요 차이!)
+
+```sql
+-- MySQL: INSERT ... ON DUPLICATE KEY UPDATE
+INSERT INTO users (id, email, name) VALUES (1, 'test@test.com', 'John')
+ON DUPLICATE KEY UPDATE name = VALUES(name);
+
+-- PostgreSQL: INSERT ... ON CONFLICT DO UPDATE (더 명시적)
+INSERT INTO users (id, email, name) VALUES (1, 'test@test.com', 'John')
+ON CONFLICT (id) DO UPDATE
+  SET name = EXCLUDED.name,          -- EXCLUDED = 삽입하려던 값
+      updated_at = NOW()
+WHERE users.status != 'deleted';     -- 조건부 업데이트도 가능
+
+-- 충돌 시 무시
+INSERT INTO logs (id, message) VALUES (1, 'test')
+ON CONFLICT DO NOTHING;
+```
+
+### LIMIT/OFFSET vs FETCH
+
+```sql
+-- 둘 다 PostgreSQL에서 동작하지만 표준은 FETCH
+SELECT * FROM posts ORDER BY created_at DESC LIMIT 10 OFFSET 20;
+
+-- 표준 SQL 방식 (동일 결과)
+SELECT * FROM posts ORDER BY created_at DESC
+FETCH FIRST 10 ROWS ONLY OFFSET 20 ROWS;
+```
+
+### 날짜/시간 처리
+
+```sql
+-- MySQL: DATE_FORMAT(created_at, '%Y-%m-%d')
+-- PostgreSQL: TO_CHAR(created_at, 'YYYY-MM-DD')
+SELECT TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI') FROM posts;
+
+-- MySQL: DATE_ADD(NOW(), INTERVAL 7 DAY)
+-- PostgreSQL: NOW() + INTERVAL '7 days'
+SELECT NOW() + INTERVAL '7 days';
+SELECT NOW() - INTERVAL '1 month 3 days';
+
+-- 타임존 변환
+SELECT created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Seoul' FROM posts;
+
+-- 날짜 추출
+SELECT EXTRACT(YEAR FROM created_at), DATE_PART('month', created_at) FROM posts;
+SELECT DATE_TRUNC('day', created_at) FROM posts;  -- 일 단위로 절삭
+```
+
+---
+
+## 1-3. PostgreSQL 고유 기능 (1.5h)
+
+### CTE (WITH 절) - MySQL 8.0+과 유사하지만 더 강력
+
+```sql
+-- 재귀 CTE (계층 구조 - 카테고리 트리, 댓글 등)
+WITH RECURSIVE comment_tree AS (
+  -- 기본 케이스: 최상위 댓글
+  SELECT id, content, parent_id, 0 AS depth
+  FROM comments
+  WHERE parent_id IS NULL
+
+  UNION ALL
+
+  -- 재귀 케이스: 자식 댓글
+  SELECT c.id, c.content, c.parent_id, ct.depth + 1
+  FROM comments c
+  JOIN comment_tree ct ON c.parent_id = ct.id
+)
+SELECT * FROM comment_tree ORDER BY depth;
+```
+
+### Window Functions (분석 함수) - MySQL 8.0+과 유사
+
+```sql
+-- 순위 매기기
+SELECT
+  name,
+  score,
+  RANK() OVER (ORDER BY score DESC) AS rank,
+  DENSE_RANK() OVER (ORDER BY score DESC) AS dense_rank,
+  ROW_NUMBER() OVER (ORDER BY score DESC) AS row_num
+FROM leaderboard;
+
+-- 누적 합계
+SELECT
+  date,
+  revenue,
+  SUM(revenue) OVER (ORDER BY date) AS cumulative_revenue,
+  AVG(revenue) OVER (
+    ORDER BY date
+    ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+  ) AS moving_avg_7d
+FROM daily_revenue;
+
+-- 파티션별 순위 (카테고리별 TOP N)
+SELECT * FROM (
+  SELECT
+    category,
+    product_name,
+    sales,
+    ROW_NUMBER() OVER (PARTITION BY category ORDER BY sales DESC) AS rank_in_category
+  FROM products
+) ranked
+WHERE rank_in_category <= 3;
+```
+
+### Full Text Search (MySQL보다 훨씬 강력)
+
+```sql
+-- 한국어 등 언어 설정
+CREATE INDEX idx_posts_fts ON posts
+USING GIN(to_tsvector('english', title || ' ' || content));
+
+-- 검색 쿼리
+SELECT *, ts_rank(
+  to_tsvector('english', title || ' ' || content),
+  plainto_tsquery('english', 'supabase realtime')
+) AS relevance
+FROM posts
+WHERE to_tsvector('english', title || ' ' || content)
+  @@ plainto_tsquery('english', 'supabase realtime')
+ORDER BY relevance DESC;
+
+-- Supabase 클라이언트로 FTS
+const { data } = await supabase
+  .from('posts')
+  .select()
+  .textSearch('fts', 'supabase realtime', {
+    type: 'websearch',
+    config: 'english'
+  })
+```
+
+### Stored Functions & Procedures
+
+```sql
+-- MySQL stored procedure와 달리 PostgreSQL은 함수 중심
+-- Supabase에서 .rpc()로 호출 가능
+
+-- 기본 함수 (RETURNS 타입 명시)
+CREATE OR REPLACE FUNCTION get_user_stats(user_uuid UUID)
+RETURNS TABLE(post_count BIGINT, comment_count BIGINT)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RETURN QUERY
+  SELECT
+    (SELECT COUNT(*) FROM posts WHERE user_id = user_uuid),
+    (SELECT COUNT(*) FROM comments WHERE user_id = user_uuid);
+END;
+$$;
+
+-- 클라이언트 호출
+const { data } = await supabase.rpc('get_user_stats', { user_uuid: userId })
+
+-- 트리거 함수 (updated_at 자동 갱신)
+CREATE OR REPLACE FUNCTION update_updated_at()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER set_updated_at
+  BEFORE UPDATE ON posts
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+```
+
+---
+
+## 1-4. Supabase 특화 PostgreSQL 설정 (0.5h)
+
+```sql
+-- auth.uid() - 현재 인증된 사용자 UUID (RLS의 핵심)
+SELECT auth.uid();
+
+-- auth.role() - 현재 역할 ('anon', 'authenticated', 'service_role')
+SELECT auth.role();
+
+-- auth.jwt() - 전체 JWT 클레임 조회
+SELECT auth.jwt();
+
+-- 확장 기능 (Supabase에서 기본 활성화)
+-- uuid-ossp: gen_random_uuid()
+-- pgcrypto: 암호화 함수
+-- pgjwt: JWT 처리
+-- pg_stat_statements: 쿼리 성능 분석
+
+-- 자주 쓰는 Supabase 시스템 스키마
+-- public: 사용자 테이블 (기본)
+-- auth: 인증 관련 (users 테이블 등)
+-- storage: 파일 스토리지
+-- realtime: Realtime 구독 관련
+
+-- auth.users와 public.profiles 연동 패턴 (필수 패턴!)
+CREATE TABLE public.profiles (
+  id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
+  username TEXT UNIQUE,
+  avatar_url TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 신규 가입 시 자동으로 profiles 생성하는 트리거
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+BEGIN
+  INSERT INTO public.profiles (id, username)
+  VALUES (NEW.id, NEW.raw_user_meta_data->>'username');
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+```
