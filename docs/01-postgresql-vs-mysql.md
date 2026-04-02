@@ -92,14 +92,37 @@ SELECT COALESCE(nickname, username) AS display_name FROM users;
 -- nickname, username 둘 다 NULL 일 경우 NULL 반환, 방지하려면 아래와 같이
 SELECT COALESCE(nickname, username, '이름없음') AS display_name FROM users;
 
+-- 테이블 생성
+CREATE TABLE post_tags (
+    id SERIAL PRIMARY KEY,
+    post_id INT NOT NULL,
+    tag VARCHAR(50) NOT NULL
+);
+
+-- 데이터 입력
+INSERT INTO post_tags (post_id, tag) VALUES
+    (1, 'PostgreSQL'),
+    (1, 'Database'),
+    (1, 'Backend'),
+    (2, 'React'),
+    (2, 'Frontend'),
+    (3, 'Docker'),
+    (3, 'DevOps'),
+    (3, 'CI/CD'),
+    (3, 'AWS');
+
 -- MySQL: GROUP_CONCAT(name SEPARATOR ', ')
 -- PostgreSQL: STRING_AGG(name, ', ')
 SELECT STRING_AGG(tag, ', ' ORDER BY tag) FROM post_tags GROUP BY post_id;
 ```
 
-### UPSERT (중요 차이!)
+### UPSERT - UPdate + inSERT (중요 차이!)
 
 ```sql
+-- 1. id=1이 없으면 → 그냥 INSERT (WHERE 조건 무관)
+-- 2. id=1이 있고, status != 'deleted'이면 → UPDATE 실행
+-- 3. id=1이 있고, status = 'deleted'이면 → INSERT도 UPDATE도 안 함 (아무 일도 안 일어남)
+
 -- MySQL: INSERT ... ON DUPLICATE KEY UPDATE
 INSERT INTO users (id, email, name) VALUES (1, 'test@test.com', 'John')
 ON DUPLICATE KEY UPDATE name = VALUES(name);
@@ -140,11 +163,18 @@ SELECT NOW() + INTERVAL '7 days';
 SELECT NOW() - INTERVAL '1 month 3 days';
 
 -- 타임존 변환
+-- created_at이 TIMESTAMPTZ (타임존 포함)인 경우:
+-- - 첫 번째 AT TIME ZONE 'UTC' → 타임존 정보를 떼고 UTC 기준 TIMESTAMP(타임존 없음)로 변환
+-- - 두 번째 AT TIME ZONE 'Asia/Seoul' → 이 값을 서울 시간대로 해석해서 다시 TIMESTAMPTZ로 변환
+-- created_at이 TIMESTAMP (타임존 없음)인 경우:
+-- - 첫 번째 AT TIME ZONE 'UTC' → "이 값은 UTC야"라고 지정하여 TIMESTAMPTZ로 변환
+-- - 두 번째 AT TIME ZONE 'Asia/Seoul' → 서울 시간대 기준 TIMESTAMP로 변환
 SELECT created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Seoul' FROM posts;
 
 -- 날짜 추출
 SELECT EXTRACT(YEAR FROM created_at), DATE_PART('month', created_at) FROM posts;
-SELECT DATE_TRUNC('day', created_at) FROM posts;  -- 일 단위로 절삭
+SELECT EXTRACT(YEAR FROM created_at), EXTRACT(MONTH FROM created_at) FROM posts; -- DATE_PART 대신 EXTRACT 권장
+SELECT DATE_TRUNC('day', created_at) FROM posts;  -- 일 단위로 절삭, 시간을 00:00:00.000
 ```
 
 ---
