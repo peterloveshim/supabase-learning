@@ -184,7 +184,27 @@ SELECT DATE_TRUNC('day', created_at) FROM posts;  -- 일 단위로 절삭, 시�
 ### CTE (WITH 절) - MySQL 8.0+과 유사하지만 더 강력
 
 ```sql
+-- 테스트용 테이블 생성
+CREATE TABLE comments (
+  id       SERIAL PRIMARY KEY,
+  content  TEXT NOT NULL,
+  parent_id INT REFERENCES comments(id)
+);
+
+-- 테스트 데이터 입력
+INSERT INTO comments (id, content, parent_id) VALUES
+  (1, '최상위 댓글 A', NULL),
+  (2, '최상위 댓글 B', NULL),
+  (3, 'A의 답글 1',   1),
+  (4, 'A의 답글 2',   1),
+  (5, 'A의 답글 1-1', 3),
+  (6, 'B의 답글 1',   2);
+```
+
+```sql
 -- 재귀 CTE (계층 구조 - 카테고리 트리, 댓글 등)
+-- 기본 케이스가 최초에 한번 실행 되고 이후 UNION ALL 아래 부분이 재귀적으로 실행
+-- 더 이상 매칭되는 데이터가 없으면 재귀가 자동으로 정지
 WITH RECURSIVE comment_tree AS (
   -- 기본 케이스: 최상위 댓글
   SELECT id, content, parent_id, 0 AS depth
@@ -202,6 +222,57 @@ SELECT * FROM comment_tree ORDER BY depth;
 ```
 
 ### Window Functions (분석 함수) - MySQL 8.0+과 유사
+
+- GROUP BY처럼 집계를 하되, 행을 합치지 않고 각 행을 그대로 유지하면서 계산 결과를 붙여주는 함수입니다.
+
+```sql
+-- 테스트용 테이블 생성
+CREATE TABLE leaderboard (
+  id    SERIAL PRIMARY KEY,
+  name  TEXT NOT NULL,
+  score INT  NOT NULL
+);
+
+INSERT INTO leaderboard (name, score) VALUES
+  ('Alice', 95),
+  ('Bob',   80),
+  ('Carol', 95),
+  ('Dave',  70),
+  ('Eve',   88);
+
+CREATE TABLE daily_revenue (
+  date    DATE           NOT NULL PRIMARY KEY,
+  revenue NUMERIC(12, 2) NOT NULL
+);
+
+INSERT INTO daily_revenue (date, revenue) VALUES
+  ('2024-01-01', 120000),
+  ('2024-01-02',  95000),
+  ('2024-01-03', 150000),
+  ('2024-01-04', 110000),
+  ('2024-01-05', 130000),
+  ('2024-01-06',  98000),
+  ('2024-01-07', 175000);
+
+CREATE TABLE products (
+  id           SERIAL         PRIMARY KEY,
+  category     TEXT           NOT NULL,
+  product_name TEXT           NOT NULL,
+  sales        NUMERIC(12, 2) NOT NULL
+);
+
+INSERT INTO products (category, product_name, sales) VALUES
+  ('전자제품', '노트북 A',    5000000),
+  ('전자제품', '스마트폰 B',  3000000),
+  ('전자제품', '태블릿 C',    1500000),
+  ('전자제품', '이어폰 D',     800000),
+  ('의류',    '재킷 A',       200000),
+  ('의류',    '티셔츠 B',      80000),
+  ('의류',    '바지 C',       120000),
+  ('식품',    '원두커피 A',    50000),
+  ('식품',    '초콜릿 B',      30000),
+  ('식품',    '과자 C',        20000);
+```
 
 ```sql
 -- 순위 매기기
@@ -239,23 +310,49 @@ WHERE rank_in_category <= 3;
 ### Full Text Search (MySQL보다 훨씬 강력)
 
 ```sql
--- 한국어 등 언어 설정
-CREATE INDEX idx_posts_fts ON posts
-USING GIN(to_tsvector('english', title || ' ' || content));
+-- 테스트용 테이블 생성
+-- to_tsvector는 텍스트를 검색 가능한 토큰(단어) 목록으로 변환하는 함수
+-- SELECT to_tsvector('english', 'Supabase Realtime은 PostgreSQL 변경사항을 실시간으로');
+-- 'postgresql':3 'realtime은':2 'supabase':1 '변경사항을':4 '실시간으로':5
+-- 소문자로 정규화하고, 각 단어에 위치 번호를 붙여서 저장합니다.
+-- 'english'는 영어 기준으로 불용어(the, is, a 등) 제거와 어간 추출(running → run)을 하라는 설정, 한국어 별도 처리 필요
+-- 한국어 등 언어 설정, 각 행의 제목+본문을 토큰으로 쪼개서 GIN 인덱스에 미리 저장하는 인덱스
+
+CREATE TABLE fts_posts (
+  id      SERIAL PRIMARY KEY,
+  title   TEXT NOT NULL,
+  content TEXT NOT NULL,
+  fts     tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || content)) STORED
+);
+
+INSERT INTO fts_posts (title, content) VALUES
+  ('Supabase Realtime 소개',      'Supabase Realtime은 PostgreSQL 변경사항을 실시간으로 구독할 수 있는 기능입니다.'),
+  ('Next.js와 Supabase 연동',     'Next.js App Router에서 Supabase 클라이언트를 사용하는 방법을 알아봅니다.'),
+  ('PostgreSQL 전문 검색 활용',    'Full Text Search를 사용하면 대용량 텍스트 데이터를 효율적으로 검색할 수 있습니다.'),
+  ('Supabase Storage 파일 업로드', 'Supabase Storage로 이미지와 파일을 안전하게 저장하고 관리하는 방법입니다.');
+```
+
+```sql
+CREATE INDEX idx_posts_fts ON fts_posts USING GIN(fts);
 
 -- 검색 쿼리
-SELECT *, ts_rank(
+-- plainto_tsquery — 검색어를 검색용 토큰으로 변환
+-- SELECT plainto_tsquery('english', 'supabase realtime')
+-- 결과: 'supabas' & 'realtime', AND 조건
+-- ts_rank : 매칭되는지 관련도 점수, 검색어 토큰이 문서에 많이 가까이 나타날수록 점수가 높음
+
+SELECT *, ts_rank( --
   to_tsvector('english', title || ' ' || content),
   plainto_tsquery('english', 'supabase realtime')
 ) AS relevance
-FROM posts
+FROM fts_posts
 WHERE to_tsvector('english', title || ' ' || content)
-  @@ plainto_tsquery('english', 'supabase realtime')
+  @@ plainto_tsquery('english', 'supabase realtime') -- supabase, reatime 모두 포함
 ORDER BY relevance DESC;
 
 -- Supabase 클라이언트로 FTS
 const { data } = await supabase
-  .from('posts')
+  .from('fts_posts')
   .select()
   .textSearch('fts', 'supabase realtime', {
     type: 'websearch',
@@ -265,11 +362,47 @@ const { data } = await supabase
 
 ### Stored Functions & Procedures
 
+- Functions: 값을 반환, 쿼리 안에서 호출이 가능, 내부에서 트랜잭션 제어 불가
+- Procedures: 값을 반환하지 않고 작업을 수행, 내부에서 트랜잭션을 제어할 수 있음
+- 실무에서는 supabase rpc로 호출 가능하나 실무에서는 function을 많이 쓴다
+
+```sql
+-- 테스트용 테이블 생성 (user_id 포함 버전으로 재생성)
+DROP TABLE IF EXISTS comments CASCADE;
+DROP TABLE IF EXISTS posts    CASCADE;
+
+CREATE TABLE posts (
+  id         UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  user_id    UUID,
+  title      TEXT           NOT NULL,
+  updated_at TIMESTAMPTZ    DEFAULT NOW()
+);
+
+CREATE TABLE comments (
+  id        SERIAL PRIMARY KEY,
+  content   TEXT NOT NULL,
+  parent_id INT  REFERENCES comments(id),
+  user_id   UUID
+);
+
+-- 테스트 데이터
+INSERT INTO posts (user_id, title) VALUES
+  ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID, '첫 번째 글'),
+  ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID, '두 번째 글'),
+  ('b1ffd000-0d1c-4ef8-bb6d-6bb9bd380b22'::UUID, '세 번째 글');
+
+INSERT INTO comments (content, user_id) VALUES
+  ('댓글 1', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID),
+  ('댓글 2', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID),
+  ('댓글 3', 'b1ffd000-0d1c-4ef8-bb6d-6bb9bd380b22'::UUID);
+```
+
 ```sql
 -- MySQL stored procedure와 달리 PostgreSQL은 함수 중심
 -- Supabase에서 .rpc()로 호출 가능
 
 -- 기본 함수 (RETURNS 타입 명시)
+-- RETURN QUERY는 뒤에 오는 SELECT 결과를 함수의 반환값으로 내보냄
 CREATE OR REPLACE FUNCTION get_user_stats(user_uuid UUID)
 RETURNS TABLE(post_count BIGINT, comment_count BIGINT)
 LANGUAGE plpgsql
@@ -281,6 +414,10 @@ BEGIN
     (SELECT COUNT(*) FROM comments WHERE user_id = user_uuid);
 END;
 $$;
+
+
+-- 위 함수 확인
+SELECT * FROM get_user_stats('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')
 
 -- 클라이언트 호출
 const { data } = await supabase.rpc('get_user_stats', { user_uuid: userId })
