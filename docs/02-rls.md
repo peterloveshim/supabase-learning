@@ -14,11 +14,46 @@ Supabase 방식:
   (DB 자체에서 RLS 정책으로 필터링)
 
 ⚠️  RLS 비활성화 상태 = 모든 데이터가 anon 키로 접근 가능
+RLS가 활성화되어 있어도 Policy가 없으면 anon, authenticated 롤은 데이터에 접근 불가 (전부 차단)
+service_role은 RLS를 무조건 우회하므로 서버 사이드에서만 사용
+```
+
+```sql
+-- 전체 테이블 RLS 상태 조회
+SELECT
+  schemaname,
+  tablename,
+  rowsecurity  -- true면 RLS 활성화
+FROM pg_tables
+WHERE schemaname = 'public'
+ORDER BY tablename;
+
+-- Policy 까지 확인
+SELECT
+  t.tablename,
+  t.rowsecurity AS rls_enabled,
+  p.policyname,
+  p.cmd,       -- 죄회/입력/수정/삭제/전체, Policy  가 적용되는 SQL 명령어
+  p.roles, -- authenticated, anon, public, Policy가 적용되는 역할(Role)
+  p.qual       -- USING 조건, 조회/수정/삭제 시 row 필터링 조건
+FROM pg_tables t
+LEFT JOIN pg_policies p
+  ON t.tablename = p.tablename
+  AND t.schemaname = p.schemaname
+WHERE t.schemaname = 'public'
+ORDER BY t.tablename;
 ```
 
 ---
 
 ## 2-2. RLS 기본 패턴 (1.5h)
+
+### qual vs with_check 차이
+
+| 항목                    | 적용시점                | 해당 명령어            |
+| ----------------------- | ----------------------- | ---------------------- |
+| qual (USING)            | 기존 row를 읽을 때 필터 | SELECT, UPDATE, DELETE |
+| with_check (WITH CHECK) | 새 row를 쓸 때 검증     | INSERT, UPDATE         |
 
 ```sql
 -- 1단계: RLS 활성화 (테이블 생성 직후 반드시 실행)
@@ -44,15 +79,15 @@ ON posts FOR SELECT
 USING (status = 'published');
 
 CREATE POLICY "Authors can manage own posts"
-ON posts FOR ALL
+ON posts FOR ALL -- UPDATE 도 포함, WITH CHECK 필요, 안그러면 내 post의 user_id 가 변경되는 것을 막지 못함
 USING (auth.uid() = user_id)
-WITH CHECK (auth.uid() = user_id);
+WITH CHECK (auth.uid() = user_id); -- UPDATE 의 경우 수정한 후에도 id가 여전히 내 uid 인지 검증
 
 -- ② 로그인 사용자만 접근
 CREATE POLICY "Authenticated users only"
 ON comments FOR SELECT
 TO authenticated
-USING (true);  -- 조건 없이 모든 인증 사용자 허용
+USING (true);  -- 조건 없이 인증 사용자 모두에게 허용
 
 -- ③ 본인 데이터만 (MY DATA 패턴 - 가장 흔함)
 CREATE POLICY "Users can manage own profile"
