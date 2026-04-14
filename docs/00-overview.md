@@ -7,13 +7,13 @@
 
 ## 전체 커리큘럼 요약
 
-| 모듈 | 주제                          | 시간 | 파일 |
-| ---- | ----------------------------- | ---- | ---- |
+| 모듈 | 주제                          | 시간 | 파일                                                     |
+| ---- | ----------------------------- | ---- | -------------------------------------------------------- |
 | 1    | PostgreSQL vs MySQL 핵심 차이 | 4h   | [01-postgresql-vs-mysql.md](./01-postgresql-vs-mysql.md) |
-| 2    | RLS (Row Level Security)      | 5h   | [02-rls.md](./02-rls.md) |
-| 3    | Realtime                      | 4h   | [03-realtime.md](./03-realtime.md) |
-| 4    | Edge Functions                | 5h   | [04-edge-functions.md](./04-edge-functions.md) |
-| 5    | 통합 미니 프로젝트            | 2h   | [05-mini-project.md](./05-mini-project.md) |
+| 2    | RLS (Row Level Security)      | 5h   | [02-rls.md](./02-rls.md)                                 |
+| 3    | Realtime                      | 4h   | [03-realtime.md](./03-realtime.md)                       |
+| 4    | Edge Functions                | 5h   | [04-edge-functions.md](./04-edge-functions.md)           |
+| 5    | 통합 미니 프로젝트            | 2h   | [05-mini-project.md](./05-mini-project.md)               |
 
 ---
 

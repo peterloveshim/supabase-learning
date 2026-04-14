@@ -50,10 +50,10 @@ ORDER BY t.tablename;
 
 ### qual vs with_check 차이
 
-| 항목                    | 적용시점                | 해당 명령어            |
-| ----------------------- | ----------------------- | ---------------------- |
-| qual (USING)            | 기존 row를 읽을 때 필터 | SELECT, UPDATE, DELETE |
-| with_check (WITH CHECK) | 새 row를 쓸 때 검증     | INSERT, UPDATE         |
+| 항목                    | 적용시점                | 해당 명령어            | 판단기준               |
+| ----------------------- | ----------------------- | ---------------------- | ---------------------- |
+| qual (USING)            | 기존 row를 읽을 때 필터 | SELECT, UPDATE, DELETE | 이 행에 접근 가능한가? |
+| with_check (WITH CHECK) | 새 row를 쓸 때 검증     | INSERT, UPDATE         | 정책에 부합한가?       |
 
 ```sql
 -- 1단계: RLS 활성화 (테이블 생성 직후 반드시 실행)
@@ -108,6 +108,11 @@ WITH CHECK (auth.uid() = user_id);
 
 ### 팀/조직 멤버십 기반
 
+```
+role 컬럼은 ENUM 타입을 쓸 수 있지만 TEXT + CHECK 제약조건 조합이 더 유연
+CHECK (role IN ('owner', 'admin', 'member')) => 이 컬럼에 들어올 수 있는 값을 세 가지로 제한
+```
+
 ```sql
 -- 팀 구조 테이블
 CREATE TABLE teams (id UUID DEFAULT gen_random_uuid() PRIMARY KEY, name TEXT);
@@ -145,13 +150,18 @@ USING (
 ```sql
 -- ✅ 권장: auth.users에 role 저장 후 함수로 조회
 CREATE OR REPLACE FUNCTION auth.user_role()
-RETURNS TEXT LANGUAGE sql STABLE AS $$
+RETURNS TEXT
+LANGUAGE sql
+-- 함수의 휘발성(IMMUTABLE, STABLE, VOLATILE)
+-- STABLE: 같은 트랜잭션 안에서는 결과가 변하지 않음, 캐시 및 재사용
+STABLE AS $$
   SELECT role FROM public.profiles WHERE id = auth.uid()
 $$;
 
+-- 위와 같이 함수로 만들면 아래의 USING(...) 구문이 간결해짐
 CREATE POLICY "Admins can access all posts"
 ON posts FOR ALL
-USING (auth.user_role() = 'admin');
+USING (auth.user_role() = 'admin'); -- 함수로 안만들면 => USING ((SELECT role FROM profiles WHERE id = auth.uid()) = 'admin')
 
 -- JWT 커스텀 클레임 활용 (Edge Function에서 설정)
 -- auth.jwt()->'app_metadata'->>'role' = 'admin'
